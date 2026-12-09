@@ -1,0 +1,13 @@
+{
+  "layout": "two_line",
+  "show_animation": true,
+  "show_model": true,
+  "show_dir": true,
+  "show_git": true,
+  "show_permissions": true,
+  "show_tokens": true,
+  "show_quota": true,
+  "usage_cache_ttl_seconds": 180,
+  "git_timeout_seconds": 0.4,
+  "debug_dump_stdin": false
+}
