@@ -1,15 +1,17 @@
 #!/usr/bin/env bash
-# Install or uninstall agy-kit custom statusLine into ~/.gemini/antigravity-cli/settings.json
+# Install or uninstall agy-kit custom statusLine and terminal title into ~/.gemini/antigravity-cli/settings.json
 #
 # Usage:
 #   ./scripts/install_statusline.sh
 #   ./scripts/install_statusline.sh --stack-with-default --padding 1
+#   ./scripts/install_statusline.sh --no-title
 #   ./scripts/install_statusline.sh --uninstall
 
 set -euo pipefail
 
 STACK_WITH_DEFAULT="false"
 PADDING="0"
+NO_TITLE="false"
 UNINSTALL="false"
 
 while [[ $# -gt 0 ]]; do
@@ -22,12 +24,16 @@ while [[ $# -gt 0 ]]; do
       PADDING="${2:-0}"
       shift 2
       ;;
+    --no-title)
+      NO_TITLE="true"
+      shift
+      ;;
     --uninstall)
       UNINSTALL="true"
       shift
       ;;
     -h|--help)
-      echo "Usage: $0 [--stack-with-default] [--padding N] [--uninstall]"
+      echo "Usage: $0 [--stack-with-default] [--padding N] [--no-title] [--uninstall]"
       exit 0
       ;;
     *)
@@ -40,6 +46,7 @@ done
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 STATUSLINE_SCRIPT="${REPO_ROOT}/statusline/statusline.py"
+TITLE_SCRIPT="${REPO_ROOT}/statusline/title.py"
 SETTINGS_PATH="${HOME}/.gemini/antigravity-cli/settings.json"
 
 if [[ ! -f "${STATUSLINE_SCRIPT}" ]]; then
@@ -63,17 +70,19 @@ if [[ -f "${SETTINGS_PATH}" ]]; then
   echo "[Backup] Saved original settings to ${SETTINGS_PATH}.bak"
 fi
 
-"${PYTHON_BIN}" - "${SETTINGS_PATH}" "${STATUSLINE_SCRIPT}" "${PYTHON_BIN}" "${STACK_WITH_DEFAULT}" "${PADDING}" "${UNINSTALL}" <<'PYEOF'
+"${PYTHON_BIN}" - "${SETTINGS_PATH}" "${STATUSLINE_SCRIPT}" "${TITLE_SCRIPT}" "${PYTHON_BIN}" "${STACK_WITH_DEFAULT}" "${PADDING}" "${NO_TITLE}" "${UNINSTALL}" <<'PYEOF'
 import json
 import sys
 from pathlib import Path
 
 settings_path = Path(sys.argv[1])
 script_path = sys.argv[2]
-python_bin = sys.argv[3]
-stack = sys.argv[4].lower() == "true"
-padding = int(sys.argv[5])
-uninstall = sys.argv[6].lower() == "true"
+title_path = sys.argv[3]
+python_bin = sys.argv[4]
+stack = sys.argv[5].lower() == "true"
+padding = int(sys.argv[6])
+no_title = sys.argv[7].lower() == "true"
+uninstall = sys.argv[8].lower() == "true"
 
 if settings_path.exists():
     try:
@@ -91,7 +100,12 @@ if uninstall:
         "command": "",
         "enabled": False,
     }
-    print("[Uninstall] Disabled custom statusLine.")
+    settings["title"] = {
+        "type": "",
+        "command": "",
+        "enabled": False,
+    }
+    print("[Uninstall] Disabled custom statusLine and title.")
 else:
     cmd = f'{python_bin} "{script_path}"'
     settings["statusLine"] = {
@@ -102,6 +116,14 @@ else:
         "stack_with_default": stack,
     }
     print(f"[Install] Configured statusLine -> {cmd}")
+    if not no_title and Path(title_path).is_file():
+        title_cmd = f'{python_bin} "{title_path}"'
+        settings["title"] = {
+            "type": "command",
+            "command": title_cmd,
+            "enabled": True,
+        }
+        print(f"[Install] Configured title -> {title_cmd}")
 
 settings_path.write_text(json.dumps(settings, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 print(f"[Done] Updated {settings_path}")

@@ -35,6 +35,8 @@ USAGE_CACHE_PATH = CACHE_DIR / "usage_cache.json"
 USAGE_LOCK_PATH = CACHE_DIR / "usage_refresh.lock"
 GIT_CACHE_PATH = CACHE_DIR / "git_cache.json"
 MODEL_STATE_PATH = CACHE_DIR / "model_state.json"
+SESSION_SNAPSHOT_PATH = CACHE_DIR / "session_snapshots.json"
+QUOTA_HISTORY_PATH = CACHE_DIR / "quota_history.json"
 AGY_SETTINGS_PATH = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
 REFRESH_TOOL_PATH = REPO_ROOT / "tools" / "refresh_usage.py"
 
@@ -231,15 +233,28 @@ def load_config() -> dict[str, Any]:
         "working_effect": "wave",
         "show_model": True,
         "show_mode": True,
+        "show_subagents": True,
+        "show_active_tool": True,
+        "show_artifacts": True,
+        "show_queue": True,
         "show_dir": True,
+        "show_dir_drift": True,
         "show_git": True,
+        "show_git_diff_stat": True,
+        "git_diff_warn_lines": 400,
+        "git_diff_warn_files": 10,
         "show_permissions": True,
         "show_sandbox": True,
+        "show_turn_timer": True,
+        "turn_timer_warn_seconds": 300,
         "show_tokens": True,
         "show_cost": True,
+        "show_env_badges": True,
         "show_quota": True,
         "show_quota_bar": True,
+        "show_burn_rate": True,
         "show_session_id": True,
+        "enable_osc8_links": True,
         "quota_warn_pct": 50,
         "quota_low_pct": 25,
         "quota_critical_pct": 10,
@@ -421,11 +436,13 @@ def mini_quota_bar(
     )
 
 
-def _query_git_raw(cwd: str, timeout: float) -> tuple[str, int]:
-    """Run git rev-parse and git status --porcelain -uno.
+def _query_git_raw(
+    cwd: str, timeout: float, fetch_diff_stat: bool = True
+) -> tuple[str, int, int, int]:
+    """Run git rev-parse, status --porcelain -uno, and optional diff --shortstat.
 
-    Returns (branch, dirty_count), where dirty_count == -1 means status timed
-    out or failed (degrade gracefully by still showing the branch name).
+    Returns (branch, dirty_count, insertions, deletions), where dirty_count == -1
+    means status timed out or failed (degrade gracefully by still showing branch).
     """
     run_kwargs: dict[str, Any] = {
         "capture_output": True,
@@ -448,12 +465,12 @@ def _query_git_raw(cwd: str, timeout: float) -> tuple[str, int]:
             **run_kwargs,
         )
         if branch_res.returncode != 0:
-            return ("", 0)
+            return ("", 0, 0, 0)
         branch = branch_res.stdout.strip()
         if not branch:
-            return ("", 0)
+            return ("", 0, 0, 0)
     except Exception:
-        return ("", 0)
+        return ("", 0, 0, 0)
 
     dirty_count = -1
     try:
@@ -477,13 +494,63 @@ def _query_git_raw(cwd: str, timeout: float) -> tuple[str, int]:
     except Exception:
         dirty_count = -1
 
-    return (branch, dirty_count)
+    ins = 0
+    dels = 0
+    if fetch_diff_stat and dirty_count > 0:
+        try:
+            diff_res = subprocess.run(
+                [
+                    "git",
+                    "--no-optional-locks",
+                    "-C",
+                    cwd,
+                    "diff",
+                    "HEAD",
+                    "--shortstat",
+                    "--ignore-submodules=dirty",
+                ],
+                **run_kwargs,
+            )
+            if diff_res.returncode != 0:
+                diff_res = subprocess.run(
+                    [
+                        "git",
+                        "--no-optional-locks",
+                        "-C",
+                        cwd,
+                        "diff",
+                        "--shortstat",
+                        "--ignore-submodules=dirty",
+                    ],
+                    **run_kwargs,
+                )
+            if diff_res.returncode == 0 and diff_res.stdout:
+                m_ins = re.search(r"(\d+)\s+insertion", diff_res.stdout)
+                m_del = re.search(r"(\d+)\s+deletion", diff_res.stdout)
+                if m_ins:
+                    ins = int(m_ins.group(1))
+                if m_del:
+                    dels = int(m_del.group(1))
+        except Exception:
+            pass
+
+    return (branch, dirty_count, ins, dels)
 
 
 def get_git_info(
-    payload: dict[str, Any], cwd: str, timeout: float, cache_ttl: float
+    payload: dict[str, Any],
+    cwd: str,
+    timeout: float,
+    cache_ttl: float,
+    cfg: dict[str, Any] | None = None,
+    compact: bool = False,
 ) -> str:
-    """P0: Git branch & dirty count with local cache and main-branch caution."""
+    """P0: Git branch, dirty count & diff shortstat with local cache and alerts."""
+    cfg = cfg or {}
+    show_diff = bool(cfg.get("show_git_diff_stat", True)) and not compact
+    warn_lines = int(cfg.get("git_diff_warn_lines", 400))
+    warn_files = int(cfg.get("git_diff_warn_files", 10))
+
     # Check if payload.vcs explicitly declares a non-git VCS without branch info
     vcs = payload.get("vcs") if isinstance(payload.get("vcs"), dict) else {}
     vcs_type = str(vcs.get("type") or "").strip().lower()
@@ -491,8 +558,14 @@ def get_git_info(
 
     branch = ""
     dirty_count = 0
+    ins = 0
+    dels = 0
 
-    if vcs_branch and isinstance(vcs.get("dirty_count"), int):
+    if (
+        vcs_branch
+        and isinstance(vcs.get("dirty_count"), int)
+        and (not show_diff or vcs.get("dirty_count", 0) == 0)
+    ):
         branch = vcs_branch
         dirty_count = int(vcs["dirty_count"])
     elif cwd and Path(cwd).exists() and (not vcs_type or vcs_type == "git"):
@@ -507,11 +580,16 @@ def get_git_info(
             isinstance(entry, dict)
             and cache_ttl > 0
             and (now - float(entry.get("ts", 0))) < cache_ttl
+            and (not show_diff or "ins" in entry)
         ):
             branch = str(entry.get("branch") or "")
             dirty_count = int(entry.get("dirty") or 0)
+            ins = int(entry.get("ins") or 0)
+            dels = int(entry.get("del") or 0)
         else:
-            branch, dirty_count = _query_git_raw(cwd, timeout)
+            branch, dirty_count, ins, dels = _query_git_raw(
+                cwd, timeout, fetch_diff_stat=show_diff
+            )
             try:
                 CACHE_DIR.mkdir(parents=True, exist_ok=True)
                 # Keep cache bounded to recent 12 workspaces
@@ -529,6 +607,8 @@ def get_git_info(
                     "ts": now,
                     "branch": branch,
                     "dirty": dirty_count,
+                    "ins": ins,
+                    "del": dels,
                 }
                 tmp = GIT_CACHE_PATH.with_suffix(".tmp")
                 tmp.write_text(json.dumps(cache), encoding="utf-8")
@@ -542,8 +622,19 @@ def get_git_info(
         return ""
 
     is_protected = branch.lower() in PROTECTED_BRANCHES
+    high_churn = (
+        (warn_files > 0 and dirty_count >= warn_files)
+        or (warn_lines > 0 and (ins + dels) >= warn_lines)
+    )
+
     if dirty_count > 0:
-        dirty_str = f" {FG_YELLOW}{BOLD}*{dirty_count}{RESET}"
+        if high_churn:
+            dirty_str = f" {FG_ORANGE}{BOLD}⚠ *{dirty_count}{RESET}"
+        else:
+            dirty_str = f" {FG_YELLOW}{BOLD}*{dirty_count}{RESET}"
+        if show_diff and (ins > 0 or dels > 0):
+            diff_str = f" {FG_GREEN}+{ins}{FG_MUTED}/{FG_RED}-{dels}{RESET}"
+            dirty_str += diff_str
     elif dirty_count == 0:
         dirty_str = f" {FG_GREEN}✓{RESET}"
     else:
@@ -771,20 +862,113 @@ def extract_quota_buckets(
     return (five_h, weekly, False)
 
 
+def _bucket_reset_seconds(bucket: dict[str, Any]) -> float:
+    """Extract remaining seconds until quota bucket resets."""
+    sec = bucket.get("reset_in_seconds")
+    if isinstance(sec, (int, float)) and sec > 0:
+        return float(sec)
+    iso_time = bucket.get("reset_time")
+    if iso_time:
+        try:
+            dt = datetime.fromisoformat(str(iso_time).replace("Z", "+00:00"))
+            delta = (dt - datetime.now(timezone.utc)).total_seconds()
+            return max(0.0, delta)
+        except Exception:
+            pass
+    return 0.0
+
+
+def compute_burn_ratio(
+    bucket_key: str, rem_frac: float, reset_sec: float, now: float
+) -> float:
+    """Track quota samples in local cache and return reset_sec / eta_sec (>1.0 means will exhaust early)."""
+    if reset_sec <= 0 or rem_frac <= 0:
+        return 0.0
+
+    hist = load_json(QUOTA_HISTORY_PATH, {})
+    if not isinstance(hist, dict):
+        hist = {}
+
+    samples = hist.get(bucket_key)
+    if not isinstance(samples, list):
+        samples = []
+
+    # Detect quota window reset (remaining fraction jumped up noticeably)
+    if samples:
+        last = samples[-1]
+        if isinstance(last, dict) and rem_frac > float(last.get("rem", 0.0)) + 0.05:
+            samples = []
+
+    # Append new sample only if >= 20s elapsed or fraction dropped noticeably
+    should_write = False
+    if not samples:
+        samples.append({"ts": now, "rem": rem_frac})
+        should_write = True
+    else:
+        last = samples[-1]
+        last_ts = float(last.get("ts", 0.0))
+        last_rem = float(last.get("rem", rem_frac))
+        if (now - last_ts) >= 20.0 or abs(rem_frac - last_rem) >= 0.002:
+            samples.append({"ts": now, "rem": rem_frac})
+            # Keep last 24 points within last 5 hours
+            cutoff = now - 18000.0
+            samples = [
+                s for s in samples if isinstance(s, dict) and float(s.get("ts", 0)) >= cutoff
+            ][-24:]
+            should_write = True
+
+    if should_write:
+        hist[bucket_key] = samples
+        try:
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            tmp = QUOTA_HISTORY_PATH.with_suffix(".tmp")
+            tmp.write_text(json.dumps(hist), encoding="utf-8")
+            os.replace(tmp, QUOTA_HISTORY_PATH)
+        except Exception:
+            pass
+
+    # Compute burn slope against earliest valid point at least 60s old
+    for s in samples:
+        if not isinstance(s, dict):
+            continue
+        old_ts = float(s.get("ts", 0.0))
+        old_rem = float(s.get("rem", 0.0))
+        dt = now - old_ts
+        if dt >= 60.0 and old_rem > rem_frac:
+            rate = (old_rem - rem_frac) / dt  # fraction per second
+            if rate > 1e-8:
+                eta_sec = rem_frac / rate
+                return reset_sec / eta_sec
+    return 0.0
+
+
 def render_quota_bucket(
     label: str,
     bucket: dict[str, Any],
     cfg: dict[str, Any],
     anim_t: float,
     show_bar: bool,
+    burn_ratio: float = 0.0,
 ) -> tuple[str, str]:
-    """Render a single quota bucket with 4-tier color alerts."""
+    """Render a single quota bucket with 4-tier color alerts + burn-rate coloring."""
     rem = bucket.get("remaining_fraction")
     if not isinstance(rem, (int, float)):
         return ("", "ok")
 
     pct = max(0.0, min(100.0, rem * 100.0))
     tier, fg_c, bg_c, icon = quota_tier(pct, cfg)
+
+    burn_alert = burn_ratio > 1.0 and bool(cfg.get("show_burn_rate", True))
+    if burn_alert and tier in ("ok", "warn"):
+        # Smooth 24-bit TrueColor shift from amber -> orange -> crimson by burn severity
+        t_burn = max(0.0, min(1.0, (burn_ratio - 1.0) / 0.6))
+        fg_c = lerp_rgb(C_YELLOW, C_RED_BRIGHT, t_burn)
+        bg_c = lerp_rgb(C_BG_WARN, C_BG_CRIT, t_burn)
+        icon = "🔥"
+        if burn_ratio >= 1.5:
+            tier = "low"
+        elif tier == "ok":
+            tier = "warn"
 
     animate = bool(cfg.get("show_animation", True))
     if tier == "critical" and animate:
@@ -826,6 +1010,7 @@ def get_quota_info(
     cfg: dict[str, Any],
     anim_t: float,
     compact: bool = False,
+    now: float | None = None,
 ) -> tuple[str, str]:
     """Return (rendered_quota, worst_tier)."""
     ttl = int(cfg.get("usage_cache_ttl_seconds", 180))
@@ -836,12 +1021,27 @@ def get_quota_info(
         return (f"{FG_MUTED}{frame} 5h:-- Wk:--{RESET}", "ok")
 
     show_bar = bool(cfg.get("show_quota_bar", True)) and not compact
+    show_burn = bool(cfg.get("show_burn_rate", True))
     severity_rank = {"ok": 0, "warn": 1, "low": 2, "critical": 3}
     worst = "ok"
     parts: list[str] = []
 
+    lower_model = (model_name or "").lower()
+    grp_prefix = "3p" if any(k in lower_model for k in ("claude", "gpt", "opus", "sonnet")) else "gemini"
+    ts_now = now if now is not None else time.time()
+
     if isinstance(five_h, dict):
-        s, t = render_quota_bucket("5h", five_h, cfg, anim_t, show_bar)
+        burn_ratio = 0.0
+        if show_burn and isinstance(five_h.get("remaining_fraction"), (int, float)):
+            burn_ratio = compute_burn_ratio(
+                f"{grp_prefix}-5h",
+                float(five_h["remaining_fraction"]),
+                _bucket_reset_seconds(five_h),
+                ts_now,
+            )
+        s, t = render_quota_bucket(
+            "5h", five_h, cfg, anim_t, show_bar, burn_ratio=burn_ratio
+        )
         if s:
             parts.append(s)
             if severity_rank[t] > severity_rank[worst]:
@@ -875,22 +1075,341 @@ def classify_agent_state(payload: dict[str, Any]) -> str:
     return "idle"
 
 
+def osc8_link(target: str, display_text: str, enabled: bool = True) -> str:
+    """Wrap display_text in an OSC 8 clickable terminal hyperlink (ST terminated)."""
+    if not enabled or not target:
+        return display_text
+    try:
+        if target.startswith(("file://", "http://", "https://")):
+            uri = target
+        else:
+            p = Path(target)
+            if not p.exists():
+                return display_text
+            uri = p.resolve().as_uri()
+        return f"\033]8;;{uri}\033\\{display_text}\033]8;;\033\\"
+    except Exception:
+        return display_text
+
+
+def format_duration(seconds: float) -> str:
+    """Format elapsed turn duration as 42s / 01m42s / 1h05m."""
+    total = int(max(0, seconds))
+    if total < 60:
+        return f"{total}s"
+    mins, secs = divmod(total, 60)
+    if mins < 60:
+        return f"{mins:02d}m{secs:02d}s"
+    hours, mins = divmod(mins, 60)
+    return f"{hours}h{mins:02d}m"
+
+
+def update_turn_timer(conv_id: str, state: str, now: float) -> float:
+    """Maintain per-conversation turn start timestamp in local snapshot cache."""
+    key = conv_id or "default"
+    is_active = state in ("working", "tool_use")
+    snaps = load_json(SESSION_SNAPSHOT_PATH, {})
+    if not isinstance(snaps, dict):
+        snaps = {}
+
+    entry = snaps.get(key)
+    if not isinstance(entry, dict):
+        entry = {}
+
+    prev_active = bool(entry.get("active", False))
+    active_since = float(entry.get("active_since", 0.0) or 0.0)
+    dirty = False
+
+    if is_active:
+        if not prev_active or active_since <= 0.0:
+            active_since = now
+            snaps[key] = {"active": True, "active_since": active_since, "ts": now}
+            dirty = True
+        elapsed = max(0.0, now - active_since)
+    else:
+        if prev_active:
+            snaps[key] = {"active": False, "active_since": 0.0, "ts": now}
+            dirty = True
+        elapsed = 0.0
+
+    if dirty:
+        try:
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            if len(snaps) > 20:
+                snaps = dict(
+                    sorted(
+                        snaps.items(),
+                        key=lambda kv: float(kv[1].get("ts", 0))
+                        if isinstance(kv[1], dict)
+                        else 0.0,
+                        reverse=True,
+                    )[:16]
+                )
+            tmp = SESSION_SNAPSHOT_PATH.with_suffix(".tmp")
+            tmp.write_text(json.dumps(snaps), encoding="utf-8")
+            os.replace(tmp, SESSION_SNAPSHOT_PATH)
+        except Exception:
+            pass
+
+    return elapsed
+
+
+def _format_tool_label(raw_name: str) -> str:
+    """Format raw tool or MCP function name into concise 'tool:xxx' or 'mcp:server'."""
+    name = raw_name.strip()
+    if not name:
+        return ""
+    low = name.lower()
+    if low.startswith("mcp__"):
+        parts = name[5:].split("__")
+        srv = parts[0] if parts else name[5:]
+        return f"mcp:{srv[:14]}"
+    if low.startswith("mcp:"):
+        parts = name[4:].split(":")
+        srv = parts[0] if parts else name[4:]
+        return f"mcp:{srv[:14]}"
+    if low.startswith("mcp_"):
+        parts = name[4:].split("_")
+        srv = parts[0] if parts else name[4:]
+        return f"mcp:{srv[:14]}"
+    # Strip namespace prefix like default_api:run_command
+    if ":" in name:
+        name = name.rsplit(":", 1)[-1]
+    if len(name) > 16:
+        name = name[:15] + "…"
+    return f"tool:{name}"
+
+
+def extract_active_tool(transcript_path: str) -> str:
+    """Seek to the last 8KB of transcript_path (<2ms) to extract the running tool name."""
+    if not transcript_path:
+        return ""
+    try:
+        p = Path(transcript_path)
+        if not p.is_file():
+            return ""
+        size = p.stat().st_size
+        if size <= 0:
+            return ""
+        read_bytes = min(size, 8192)
+        with p.open("rb") as f:
+            f.seek(size - read_bytes)
+            tail = f.read(read_bytes).decode("utf-8", errors="ignore")
+
+        # 1) Prefer exact JSONL parse from the bottom up for recent PLANNER_RESPONSE tool_calls
+        for line in reversed(tail.splitlines()):
+            line = line.strip()
+            if not line or '"tool_calls"' not in line:
+                continue
+            try:
+                obj = json.loads(line)
+                tcs = obj.get("tool_calls")
+                if isinstance(tcs, list) and tcs:
+                    last_tc = tcs[-1]
+                    if isinstance(last_tc, dict) and last_tc.get("name"):
+                        return _format_tool_label(str(last_tc["name"]))
+            except Exception:
+                pass
+
+        # 2) Fallback regex for truncated JSON lines at tail boundary
+        m_blocks = re.findall(r'"tool_calls"\s*:\s*\[([^\]]*)\]', tail)
+        if m_blocks:
+            names = re.findall(r'"name"\s*:\s*"([A-Za-z0-9_:\-\.]+)"', m_blocks[-1])
+            if names:
+                return _format_tool_label(names[-1])
+        m_direct = re.findall(r'"tool_name"\s*:\s*"([A-Za-z0-9_:\-\.]+)"', tail)
+        if m_direct:
+            return _format_tool_label(m_direct[-1])
+    except Exception:
+        pass
+    return ""
+
+
+def resolve_artifact_dir(payload: dict[str, Any]) -> str:
+    """Infer artifact directory from payload.artifact_dir or transcript_path."""
+    explicit = str(payload.get("artifact_dir") or "").strip()
+    if explicit and Path(explicit).exists():
+        return explicit
+    tp = str(payload.get("transcript_path") or "").strip()
+    if not tp:
+        return ""
+    try:
+        p = Path(tp).resolve()
+        # Typical layout: <brain>/<conv_id>/.system_generated/logs/transcript.jsonl
+        for parent in p.parents:
+            if parent.name == ".system_generated":
+                brain_dir = parent.parent
+                if brain_dir.is_dir():
+                    return str(brain_dir)
+                break
+        if p.parent.is_dir():
+            return str(p.parent)
+    except Exception:
+        pass
+    return ""
+
+
+def render_subagents_badge(
+    payload: dict[str, Any], animate: bool, anim_t: float, compact: bool
+) -> str:
+    """Render concurrent subagents progress badge: 🤖 Sub 1/2 [code-explorer]."""
+    parts: list[str] = []
+    subs = payload.get("subagents")
+    if isinstance(subs, list) and subs:
+        total = len(subs)
+        running_items = [
+            s
+            for s in subs
+            if isinstance(s, dict)
+            and str(s.get("status") or "").strip().lower()
+            in ("running", "working", "in_progress", "active", "pending", "busy")
+        ]
+        if running_items:
+            active_cnt = len(running_items)
+            first = running_items[0]
+            label = str(first.get("role") or first.get("name") or "").strip()
+            if len(label) > 16:
+                label = label[:15] + "…"
+            role_part = f" {FG_MUTED}[{FG_CYAN}{label}{FG_MUTED}]" if (label and not compact) else ""
+            icon_c = (
+                fg_rgb(*cycle_color([C_CYAN, C_PURPLE, C_TEAL], anim_t * 0.8))
+                if animate
+                else FG_CYAN
+            )
+            parts.append(
+                pill(
+                    f"{icon_c}🤖 {FG_TEXT}Sub {BOLD}{FG_CYAN}{active_cnt}/{total}{role_part}",
+                    C_BG_WORK,
+                )
+            )
+    else:
+        agent_obj = payload.get("agent")
+        if isinstance(agent_obj, dict):
+            aname = str(agent_obj.get("name") or "").strip()
+            if aname and aname.lower() not in ("main", "default", "antigravity", "coordinator"):
+                if len(aname) > 14:
+                    aname = aname[:13] + "…"
+                parts.append(pill(f"{FG_PURPLE}🤖 {FG_TEXT}{aname}", C_BG_PILL_HI))
+
+    return " ".join(parts)
+
+
+def format_workspace_dir(
+    payload: dict[str, Any], cwd: str, compact: bool, show_drift: bool
+) -> str:
+    """Render workspace directory with Monorepo subdirectory drift awareness."""
+    ws = payload.get("workspace") if isinstance(payload.get("workspace"), dict) else {}
+    proj_dir = str(ws.get("project_dir") or "").strip()
+    if show_drift and proj_dir and cwd:
+        try:
+            p_proj = Path(proj_dir).resolve()
+            p_cwd = Path(cwd).resolve()
+            if p_cwd != p_proj:
+                rel = p_cwd.relative_to(p_proj)
+                rel_posix = rel.as_posix()
+                if rel_posix and rel_posix != ".":
+                    proj_name = p_proj.name or str(p_proj)
+                    if compact and len(rel_posix) > 18:
+                        rel_parts = rel.parts
+                        rel_posix = f"…/{rel_parts[-1]}" if len(rel_parts) > 1 else rel_posix
+                    return (
+                        f"{FG_BLUE}▸ {BOLD}{FG_BLUE}{proj_name}"
+                        f"{FG_MUTED}/{FG_CYAN}{rel_posix}{RESET}"
+                    )
+        except Exception:
+            pass
+
+    dir_prefix, dir_leaf = format_dir_parts(cwd, compact=compact)
+    return f"{FG_BLUE}▸ {FG_MUTED}{dir_prefix}{BOLD}{FG_BLUE}{dir_leaf}{RESET}"
+
+
+def get_env_badges(payload: dict[str, Any], cwd: str, compact: bool = False) -> str:
+    """Detect active Python virtualenv and mounted MCP servers (zero blocking I/O)."""
+    if compact:
+        return ""
+    badges: list[str] = []
+
+    # 1) Python virtual environment from env vars
+    conda_env = os.environ.get("CONDA_DEFAULT_ENV", "").strip()
+    venv_path = os.environ.get("VIRTUAL_ENV", "").strip()
+    py_env = ""
+    if conda_env and conda_env.lower() != "base":
+        py_env = conda_env
+    elif venv_path:
+        vp = Path(venv_path)
+        py_env = vp.parent.name if vp.name.lower() in (".venv", "venv", "env") and vp.parent.name else vp.name
+    elif conda_env:
+        py_env = conda_env
+
+    if py_env:
+        if len(py_env) > 14:
+            py_env = py_env[:13] + "…"
+        badges.append(f"{FG_TEAL}🐍 {FG_TEXT}{py_env}{RESET}")
+
+    # 2) Mounted MCP servers (project-level .agents/mcp_config.json preferred)
+    ws = payload.get("workspace") if isinstance(payload.get("workspace"), dict) else {}
+    proj_dir = str(ws.get("project_dir") or "").strip()
+    candidates: list[Path] = []
+    if cwd:
+        candidates.append(Path(cwd) / ".agents" / "mcp_config.json")
+    if proj_dir and proj_dir != cwd:
+        candidates.append(Path(proj_dir) / ".agents" / "mcp_config.json")
+    candidates.append(Path.home() / ".gemini" / "antigravity-cli" / "mcp_config.json")
+
+    mcp_count = 0
+    for cfg_path in candidates:
+        if cfg_path.is_file():
+            data = load_json(cfg_path, {})
+            if isinstance(data, dict):
+                servers = data.get("mcpServers") or data.get("servers") or {}
+                if isinstance(servers, dict):
+                    mcp_count = sum(
+                        1
+                        for v in servers.values()
+                        if not (isinstance(v, dict) and v.get("disabled") is True)
+                    )
+                    if mcp_count > 0:
+                        break
+
+    if mcp_count > 0:
+        badges.append(f"{FG_PURPLE}🔌 {FG_MUTED}MCP:{BOLD}{FG_PURPLE}{mcp_count}{RESET}")
+
+    return " ".join(badges)
+
+
 def render_agent_state_badge(
     state: str,
     task_count: int,
     effort_tier: int,
     cfg: dict[str, Any],
     anim_t: float,
+    active_tool: str = "",
+    turn_elapsed: float = 0.0,
+    artifact_count: int = 0,
+    artifact_dir: str = "",
+    pending_input_count: int = 0,
+    compact: bool = False,
 ) -> str:
-    """P1: Rich agent runtime state + background task count badge (scales with effort tier)."""
+    """P1: Rich agent runtime state, active tool, timer, review artifacts, queue & tasks."""
     animate = bool(cfg.get("show_animation", True))
+    osc8_on = bool(cfg.get("enable_osc8_links", True))
     is_active = state in ("working", "tool_use")
     parts: list[str] = []
 
+    timer_str = ""
+    if is_active and bool(cfg.get("show_turn_timer", True)) and turn_elapsed >= 1.0:
+        warn_sec = float(cfg.get("turn_timer_warn_seconds", 300))
+        dur_txt = format_duration(turn_elapsed)
+        if warn_sec > 0 and turn_elapsed >= warn_sec:
+            timer_str = f" {BOLD}{FG_ORANGE}({dur_txt})"
+        else:
+            timer_str = f" {FG_MUTED}({dur_txt})"
+
     if is_active:
-        tag = "TOOL" if state == "tool_use" else "RUN"
+        tool_tag = active_tool if (state == "tool_use" and active_tool) else ("TOOL" if state == "tool_use" else "RUN")
         if not animate:
-            parts.append(pill(f"{BOLD}{FG_CYAN}⚡ {tag}", C_BG_WORK))
+            icon = "⚙" if state == "tool_use" else "⚡"
+            parts.append(pill(f"{BOLD}{FG_CYAN}{icon} {tool_tag}{timer_str}", C_BG_WORK))
         else:
             effect = str(cfg.get("working_effect", "wave")).lower()
             spinner = SPINNER_FRAMES[int(anim_t * 10.0) % len(SPINNER_FRAMES)]
@@ -913,7 +1432,13 @@ def render_agent_state_badge(
             spin_rgb = cycle_color(palette, anim_t * 0.85)
             bg_code = bg_rgb(*bg_c)
 
-            if effect == "scanner":
+            if state == "tool_use" and active_tool:
+                # Emphasize specific tool/MCP name cleanly with spinner + gear
+                parts.append(
+                    f"{bg_code} {BOLD}{fg_rgb(*spin_rgb)}{spinner} "
+                    f"{FG_ORANGE}⚙ {BOLD}{FG_YELLOW}{active_tool}{bg_code}{timer_str}{bg_code} {RESET}"
+                )
+            elif effect == "scanner":
                 width = 6 if effort_tier >= 4 else 5
                 pos = int((0.5 + 0.5 * math.sin(anim_t * 6.5)) * (width - 1) + 0.5)
                 dots = []
@@ -928,20 +1453,20 @@ def render_agent_state_badge(
                     else:
                         dots.append(f"{FG_SUBTLE}·")
                 lbl_c = fg_rgb(*C_ORANGE) if state == "tool_use" else ""
-                tag_str = f" {BOLD}{lbl_c}{tag}" if state == "tool_use" else ""
+                tag_str = f" {BOLD}{lbl_c}{tool_tag}" if state == "tool_use" else ""
                 parts.append(
-                    f"{bg_code} {BOLD}{fg_rgb(*spin_rgb)}{spinner} {''.join(dots)}{tag_str}{bg_code} {RESET}"
+                    f"{bg_code} {BOLD}{fg_rgb(*spin_rgb)}{spinner} {''.join(dots)}{tag_str}{bg_code}{timer_str}{bg_code} {RESET}"
                 )
             elif effect == "dots":
                 n_dots = int(anim_t * 5.0) % 4
                 dots = "●" * n_dots + "○" * (3 - n_dots)
                 base_c = C_ORANGE if state == "tool_use" else palette[0]
-                lbl = shimmer_text(tag, base_c, C_WHITE, anim_t, bg=bg_code, bold=True)
+                lbl = shimmer_text(tool_tag, base_c, C_WHITE, anim_t, bg=bg_code, bold=True)
                 parts.append(
-                    f"{bg_code} {BOLD}{fg_rgb(*spin_rgb)}{spinner} {lbl}{bg_code} {fg_rgb(*palette[-1])}{dots}{bg_code} {RESET}"
+                    f"{bg_code} {BOLD}{fg_rgb(*spin_rgb)}{spinner} {lbl}{bg_code} {fg_rgb(*palette[-1])}{dots}{bg_code}{timer_str}{bg_code} {RESET}"
                 )
             else:
-                # Default "wave": 3/4/5/6-bar equalizer scaling with effort tier
+                # Default "wave": 4/5/6-bar equalizer scaling with effort tier
                 bar_count = 6 if effort_tier >= 4 else (5 if effort_tier == 3 else 4)
                 eq_chars: list[str] = []
                 for idx in range(bar_count):
@@ -955,12 +1480,23 @@ def render_agent_state_badge(
                     else ""
                 )
                 parts.append(
-                    f"{bg_code} {BOLD}{fg_rgb(*spin_rgb)}{spinner} {''.join(eq_chars)}{tag_str}{bg_code} {RESET}"
+                    f"{bg_code} {BOLD}{fg_rgb(*spin_rgb)}{spinner} {''.join(eq_chars)}{tag_str}{bg_code}{timer_str}{bg_code} {RESET}"
                 )
     elif state == "reviewing":
         pulse = 0.5 + 0.5 * math.sin(anim_t * 3.5) if animate else 1.0
         fg_c = lerp_rgb(C_PURPLE, C_YELLOW, pulse)
-        parts.append(pill(f"{BOLD}{fg_rgb(*fg_c)}◉ REVIEW", C_BG_PILL_HI))
+        if artifact_count > 0 and bool(cfg.get("show_artifacts", True)):
+            unit = "artifact" if artifact_count == 1 else "artifacts"
+            art_txt = f"📄 {artifact_count}" if compact else f"📄 {artifact_count} {unit}"
+            art_linked = osc8_link(artifact_dir, art_txt, enabled=osc8_on)
+            parts.append(
+                pill(
+                    f"{BOLD}{fg_rgb(*fg_c)}👁 REVIEW {fg_rgb(*C_GOLD)}{art_linked}",
+                    C_BG_PILL_HI,
+                )
+            )
+        else:
+            parts.append(pill(f"{BOLD}{fg_rgb(*fg_c)}👁 REVIEW", C_BG_PILL_HI))
     elif state == "error":
         pulse = 0.5 + 0.5 * math.sin(anim_t * 6.0) if animate else 1.0
         fg_c = lerp_rgb(C_RED, C_RED_BRIGHT, pulse)
@@ -972,6 +1508,17 @@ def render_agent_state_badge(
         else:
             dot_rgb = C_GREEN
         parts.append(f"{fg_rgb(*dot_rgb)}● {FG_MUTED}IDLE{RESET}")
+
+    # Standalone artifacts badge when not in reviewing state
+    if state != "reviewing" and artifact_count > 0 and bool(cfg.get("show_artifacts", True)):
+        unit = "artifact" if artifact_count == 1 else "artifacts"
+        art_txt = f"📄 {artifact_count}" if compact else f"📄 {artifact_count} {unit}"
+        art_linked = osc8_link(artifact_dir, art_txt, enabled=osc8_on)
+        parts.append(pill(f"{FG_YELLOW}{art_linked}", C_BG_PILL_HI))
+
+    if pending_input_count > 0 and bool(cfg.get("show_queue", True)):
+        q_txt = f"📥 +{pending_input_count}" if compact else f"📥 +{pending_input_count} queued"
+        parts.append(pill(f"{BOLD}{FG_CYAN}{q_txt}", C_BG_PLAN))
 
     if task_count > 0:
         unit = "task" if task_count == 1 else "tasks"
@@ -1056,12 +1603,13 @@ def check_model_switch_burst(model_key: str, now: float) -> float:
     return 0.0
 
 
+OSC8_RE = re.compile(r"\033\]8;;[^\033\x07]*(?:\033\\|\x07)")
 ANSI_RE = re.compile(r"\033\[[0-9;]*m")
 
 
 def visible_width(text: str) -> int:
-    """Compute approximate terminal cell width, stripping ANSI escapes."""
-    clean = ANSI_RE.sub("", text)
+    """Compute approximate terminal cell width, stripping OSC 8 & ANSI SGR escapes."""
+    clean = ANSI_RE.sub("", OSC8_RE.sub("", text))
     w = 0
     for ch in clean:
         if unicodedata.combining(ch) or ch in ("\ufe0e", "\ufe0f", "\u200d"):
@@ -1353,12 +1901,34 @@ def render(payload: dict[str, Any], cfg: dict[str, Any]) -> str:
     speed = max(0.2, min(10.0, float(cfg.get("animation_speed", 2.0))))
     anim_t = now * speed
     animate = bool(cfg.get("show_animation", True))
+    osc8_on = bool(cfg.get("enable_osc8_links", True))
 
     state = classify_agent_state(payload)
     is_active = state in ("working", "tool_use")
     task_count = int(payload.get("task_count") or 0)
+    artifact_count = int(payload.get("artifact_count") or 0)
+    pending_input_count = int(payload.get("pending_input_count") or 0)
     term_width = int(payload.get("terminal_width") or 120)
     compact = term_width < 96
+
+    conv_id = str(
+        payload.get("conversation_id") or payload.get("session_id") or ""
+    ).strip()
+    transcript_path = str(payload.get("transcript_path") or "").strip()
+
+    # Local snapshot: per-turn active timer
+    turn_elapsed = (
+        update_turn_timer(conv_id, state, now)
+        if bool(cfg.get("show_turn_timer", True))
+        else 0.0
+    )
+
+    # Tail-seek transcript_path (<2ms) when in tool_use state
+    active_tool = ""
+    if state == "tool_use" and bool(cfg.get("show_active_tool", True)):
+        active_tool = extract_active_tool(transcript_path)
+
+    artifact_dir = resolve_artifact_dir(payload) if artifact_count > 0 else ""
 
     sep = f" {FG_SUBTLE}│{RESET} "
 
@@ -1375,7 +1945,7 @@ def render(payload: dict[str, Any], cfg: dict[str, Any]) -> str:
     worst_quota_tier = "ok"
     if cfg.get("show_quota", True):
         quota_str, worst_quota_tier = get_quota_info(
-            payload, raw_model_name, cfg, anim_t, compact=compact
+            payload, raw_model_name, cfg, anim_t, compact=compact, now=now
         )
 
     # Dynamic rail accent color (priority: confirm > error/critical > active > low > effort aura > idle)
@@ -1407,12 +1977,28 @@ def render(payload: dict[str, Any], cfg: dict[str, Any]) -> str:
 
     rail_fg = fg_rgb(*rail_rgb)
 
-    # --- Line 1: State/Tasks + Confirm/Mode + Model + Dir + Git + Trust/Sandbox ---
+    # --- Line 1: State/Tool/Timer/Review/Queue + Subagents + Confirm/Mode + Model + Dir + Git + Trust/Sandbox ---
     line1_parts: list[str] = []
 
     lead_items = [
-        render_agent_state_badge(state, task_count, effort_tier, cfg, anim_t)
+        render_agent_state_badge(
+            state,
+            task_count,
+            effort_tier,
+            cfg,
+            anim_t,
+            active_tool=active_tool,
+            turn_elapsed=turn_elapsed,
+            artifact_count=artifact_count,
+            artifact_dir=artifact_dir,
+            pending_input_count=pending_input_count,
+            compact=compact,
+        )
     ]
+    if cfg.get("show_subagents", True):
+        sub_badge = render_subagents_badge(payload, animate, anim_t, compact=compact)
+        if sub_badge:
+            lead_items.append(sub_badge)
     lead_items.extend(mode_badges)
     if cfg.get("show_model", True):
         lead_items.append(model_badge)
@@ -1422,8 +2008,9 @@ def render(payload: dict[str, Any], cfg: dict[str, Any]) -> str:
     cwd = ws.get("current_dir") or payload.get("cwd") or os.getcwd()
 
     if cfg.get("show_dir", True):
-        dir_prefix, dir_leaf = format_dir_parts(cwd, compact=compact)
-        dir_str = f"{FG_BLUE}▸ {FG_MUTED}{dir_prefix}{BOLD}{FG_BLUE}{dir_leaf}{RESET}"
+        dir_str = format_workspace_dir(
+            payload, cwd, compact=compact, show_drift=bool(cfg.get("show_dir_drift", True))
+        )
         line1_parts.append(dir_str)
 
     if cfg.get("show_git", True):
@@ -1432,6 +2019,8 @@ def render(payload: dict[str, Any], cfg: dict[str, Any]) -> str:
             cwd,
             float(cfg.get("git_timeout_seconds", 0.4)),
             float(cfg.get("git_cache_ttl_seconds", 2.5)),
+            cfg=cfg,
+            compact=compact,
         )
         if git_str:
             line1_parts.append(git_str)
@@ -1448,7 +2037,7 @@ def render(payload: dict[str, Any], cfg: dict[str, Any]) -> str:
     if sec_badges:
         line1_parts.append(" ".join(sec_badges))
 
-    # --- Line 2: Context Window + >200K + Cost + Quota + Session ID ---
+    # --- Line 2: Context Window + >200K + Cost + Env/MCP + Quota (Burn-Rate) + Session ID (OSC 8) ---
     line2_parts: list[str] = []
 
     if cfg.get("show_tokens", True):
@@ -1461,25 +2050,27 @@ def render(payload: dict[str, Any], cfg: dict[str, Any]) -> str:
         in_tok = format_tokens(ctx.get("total_input_tokens"))
         out_tok = format_tokens(ctx.get("total_output_tokens"))
         bar_w = 8 if compact else 10
+        exceeds_200k = bool(payload.get("exceeds_200k_tokens"))
         bar = smooth_progress_bar(
-            used_pct,
+            max(used_pct, 88.0) if exceeds_200k else used_pct,
             width=bar_w,
             is_active=is_active,
             animate=animate,
             anim_t=anim_t,
         )
-        tok_fg = fg_rgb(*ctx_color_rgb(used_pct))
+        tok_fg = fg_rgb(*C_RED_BRIGHT) if exceeds_200k else fg_rgb(*ctx_color_rgb(used_pct))
 
         if is_active and animate:
             arrow_c = fg_rgb(*cycle_color([C_CYAN, C_PURPLE, C_TEAL], anim_t * 1.1))
         else:
             arrow_c = FG_MUTED
 
+        ctx_lbl = f"{BOLD}{FG_RED}CTX{RESET}" if exceeds_200k else f"{FG_MUTED}CTX{RESET}"
         tok_str = (
-            f"{FG_MUTED}CTX{RESET} {bar} {BOLD}{tok_fg}{used_pct:.0f}%{RESET} "
+            f"{ctx_lbl} {bar} {BOLD}{tok_fg}{used_pct:.0f}%{RESET} "
             f"{FG_MUTED}{in_tok}{arrow_c}↓{FG_MUTED}/{out_tok}{arrow_c}↑{RESET}"
         )
-        if payload.get("exceeds_200k_tokens"):
+        if exceeds_200k:
             tok_str += f" {pill(f'{BOLD}{FG_RED}!>200K', C_BG_CRIT)}"
         line2_parts.append(tok_str)
 
@@ -1489,15 +2080,19 @@ def render(payload: dict[str, Any], cfg: dict[str, Any]) -> str:
         if cost_str:
             line2_parts.append(f"{FG_YELLOW}{BOLD}{cost_str}{RESET}")
 
+    if cfg.get("show_env_badges", True):
+        env_str = get_env_badges(payload, cwd, compact=compact)
+        if env_str:
+            line2_parts.append(env_str)
+
     if quota_str:
         line2_parts.append(quota_str)
 
     if cfg.get("show_session_id", True) and not compact:
-        conv_id = str(
-            payload.get("conversation_id") or payload.get("session_id") or ""
-        ).strip()
         if conv_id:
-            line2_parts.append(f"{FG_MUTED}#{conv_id[:8]}{RESET}")
+            sid_display = f"{FG_MUTED}[{conv_id[:8]}]{RESET}"
+            sid_linked = osc8_link(transcript_path, sid_display, enabled=osc8_on)
+            line2_parts.append(sid_linked)
 
     show_starlight = bool(cfg.get("show_starlight", True))
     safe_width = max(0, term_width - 3)
