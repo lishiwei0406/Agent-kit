@@ -36,7 +36,7 @@ agent-kit/
 
 | 模块 | 状态 | 文档入口 | 核心能力 |
 | :--- | :--- | :--- | :--- |
-| **Antigravity CLI (`agy`)** | 已就绪 | [antigravity-cli/README.md](./antigravity-cli/README.md) · [部署文档](./antigravity-cli/DEPLOY.md) | 跨平台自定义 StatusLine（模型/目录/Git/权限/Tokens/5h与周余额/动画）、异步额度缓存、Skills 同步 |
+| **Antigravity CLI (`agy`)** | 已就绪 | [antigravity-cli/README.md](./antigravity-cli/README.md) · [部署文档](./antigravity-cli/DEPLOY.md) | 跨平台 TrueColor HUD StatusLine（运行态/后台任务/审批告警/操作模式/模型/目录/Git/信任与沙盒/Tokens/开销/四级余额告警/动态特效，详见 [状态栏说明](./antigravity-cli/README.md#statusline-显示信息说明)）、异步额度缓存、Skills 同步 |
 | **Claude Code** | 预留 | [claude-code/README.md](./claude-code/README.md) | 待扩展：hooks、statusline、settings 与 sync 脚本 |
 | **Codex CLI** | 预留 | [codex/README.md](./codex/README.md) | 待扩展：config.toml、rules、tools 与 sync 脚本 |
 

@@ -45,14 +45,15 @@ if ($Uninstall) {
     Write-Host "[Uninstall] Disabled custom statusLine." -ForegroundColor Yellow
 } else {
     $scriptPosix = $statuslineScript -replace '\\', '/'
+    $cmd = "python `"$scriptPosix`""
     $statusLineObj = [PSCustomObject]@{
         type               = "command"
-        command            = "python `"$scriptPosix`""
+        command            = $cmd
         enabled            = $true
         padding            = $Padding
         stack_with_default = [bool]$StackWithDefault
     }
-    Write-Host "[Install] Configured statusLine -> python `"$scriptPosix`"" -ForegroundColor Green
+    Write-Host "[Install] Configured statusLine -> $cmd" -ForegroundColor Green
 }
 
 if ($settings.PSObject.Properties.Name -contains 'statusLine') {
