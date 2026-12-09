@@ -25,16 +25,19 @@ def find_agy() -> str:
 
 def refresh(out_path: Path, timeout: int = 30) -> bool:
     agy_bin = find_agy()
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    run_kwargs: dict[str, object] = {
+        "capture_output": True,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "timeout": timeout,
+    }
+    if os.name == "nt":
+        run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         res = subprocess.run(
             [agy_bin, "usage", "--json"],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            creationflags=creationflags,
+            **run_kwargs,
         )
         if res.returncode != 0 or not res.stdout.strip():
             return False

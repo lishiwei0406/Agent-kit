@@ -2,7 +2,7 @@
 
 Antigravity CLI (`agy`) 增强工具箱：统一使用 Git 管理自定义 **StatusLine（底部状态栏）**、**Skills**、**Tools** 与安装同步脚本。
 
-> Agent 协作规范与二次开发约束请参阅 [AGENTS.md](./AGENTS.md)。
+> Agent 协作规范请参阅 [AGENTS.md](./AGENTS.md)；完整的 Windows / Linux / macOS 跨平台部署指南请参阅 [DEPLOY.md](./DEPLOY.md)。
 
 ---
 
@@ -12,6 +12,8 @@ Antigravity CLI (`agy`) 增强工具箱：统一使用 Git 管理自定义 **Sta
 agy-kit/
 ├── AGENTS.md                   # AI Agent 协作规则与架构约定
 ├── README.md                   # 项目文档（本文件）
+├── DEPLOY.md                   # Windows / Linux / macOS 跨平台部署与排错文档
+├── .gitattributes              # 强制 .sh/.py 使用 LF 行尾，保证跨平台一致
 ├── statusline/
 │   ├── statusline.py           # 自定义底部状态栏（模型/目录/Git/权限/Tokens/余额/动画）
 │   └── config.json             # 布局、模块开关、缓存 TTL 配置
@@ -19,8 +21,10 @@ agy-kit/
 │   ├── refresh_usage.py        # 后台异步拉取 `agy usage --json` 写入本地缓存
 │   └── dump_stdin.py           # 抓包工具：记录 CLI 实际传入 statusLine 的 stdin JSON
 ├── scripts/
-│   ├── install_statusline.ps1  # 一键安装/卸载 statusLine 到 ~/.gemini/antigravity-cli/settings.json
-│   └── sync_skills.ps1         # 一键同步 skills/ 到 ~/.gemini/config/skills/
+│   ├── install_statusline.ps1  # Windows 一键安装/卸载 statusLine
+│   ├── install_statusline.sh   # Linux/macOS 一键安装/卸载 statusLine
+│   ├── sync_skills.ps1         # Windows 一键同步 skills/
+│   └── sync_skills.sh          # Linux/macOS 一键同步 skills/（支持 --symlink）
 └── skills/
     └── example-skill/SKILL.md  # 自定义 Skill 模板
 ```

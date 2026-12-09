@@ -9,7 +9,7 @@
 - `skills/`：自定义 Antigravity Skills（每个子目录包含 `SKILL.md`）
 - `statusline/`：Antigravity CLI (`agy`) 底部自定义状态栏脚本与配置
 - `tools/`：可独立运行或被其他模块调用的底层 Python/Node 工具脚本
-- `scripts/`：面向本机环境的安装、同步与维护脚本（Windows PowerShell 等）
+- `scripts/`：面向本机环境的安装、同步与维护脚本（同时提供 Windows `.ps1` 与 Linux/macOS `.sh`）
 
 ## 目录与文件约定
 
@@ -17,6 +17,8 @@
 agy-kit/
 ├── AGENTS.md                   # Agent 协作规则（本文件）
 ├── README.md                   # 项目说明与使用指南
+├── DEPLOY.md                   # Windows / Linux / macOS 跨平台部署文档
+├── .gitattributes              # 行尾规范（.sh/.py 强制 LF）
 ├── .gitignore                  # 忽略缓存、日志与临时文件
 ├── skills/
 │   └── <skill-name>/SKILL.md   # 标准 Skill（必须含 YAML frontmatter: name, description）
@@ -28,8 +30,10 @@ agy-kit/
 │   ├── refresh_usage.py        # 后台异步刷新 `agy usage --json` 缓存
 │   └── dump_stdin.py           # 抓包 statusLine 实际收到的 stdin JSON
 └── scripts/
-    ├── install_statusline.ps1  # 写入 ~/.gemini/antigravity-cli/settings.json
-    └── sync_skills.ps1         # 同步 skills/ 到 ~/.gemini/config/skills/
+    ├── install_statusline.ps1  # Windows 安装/卸载 statusLine
+    ├── install_statusline.sh   # Linux/macOS 安装/卸载 statusLine
+    ├── sync_skills.ps1         # Windows 同步 skills/
+    └── sync_skills.sh          # Linux/macOS 同步 skills/
 ```
 
 ## 开发约束（修改代码时必须遵守）

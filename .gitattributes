@@ -1,0 +1,6 @@
+# Enforce LF line endings for cross-platform scripts so Linux/macOS never hit CRLF errors
+*.sh text eol=lf
+*.py text eol=lf
+*.md text eol=lf
+*.json text eol=lf
+*.ps1 text eol=crlf

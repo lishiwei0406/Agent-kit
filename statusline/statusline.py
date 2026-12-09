@@ -151,14 +151,17 @@ def progress_bar(pct: float, width: int = 10, higher_is_worse: bool = True) -> s
 def get_git_info(cwd: str, timeout: float) -> str:
     if not cwd or not Path(cwd).exists():
         return ""
-    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    run_kwargs: dict[str, Any] = {
+        "capture_output": True,
+        "text": True,
+        "timeout": timeout,
+    }
+    if os.name == "nt":
+        run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         branch_res = subprocess.run(
             ["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            creationflags=creationflags,
+            **run_kwargs,
         )
         if branch_res.returncode != 0:
             return ""
@@ -169,10 +172,7 @@ def get_git_info(cwd: str, timeout: float) -> str:
         dirty_flag = ""
         status_res = subprocess.run(
             ["git", "-C", cwd, "status", "--porcelain"],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            creationflags=creationflags,
+            **run_kwargs,
         )
         if status_res.returncode == 0:
             lines = [ln for ln in status_res.stdout.splitlines() if ln.strip()]
