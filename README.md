@@ -1,6 +1,6 @@
 # agent-kit
 
-多 AI Coding Agent 统一增强工具箱，使用 Git 集中管理跨平台的 **共享 Skills** 与各 CLI 工具（Antigravity CLI、Claude Code、Codex 等）的专属 **StatusLine、Tools、配置与安装脚本**。
+多 AI Coding Agent 统一工程资产库与增强工具箱，使用 Git 集中管理跨平台的 **共享 Skills、MCP 配置模板、自定义 Agents 角色、复杂任务归档文档 (`docs/`)** 与各 CLI 工具（Antigravity CLI、Claude Code、Codex 等）的专属 **StatusLine、Title、Tools 与安装脚本**。
 
 - Agent 协作与开发规范：[AGENTS.md](./AGENTS.md)
 - 跨平台部署总入口：[DEPLOY.md](./DEPLOY.md)
@@ -18,6 +18,16 @@ agent-kit/
 ├── .gitignore
 ├── skills/                     # 跨 Agent 共享 Skills（标准 SKILL.md 格式）
 │   └── example-skill/SKILL.md
+├── mcp/                        # 跨 CLI 共享 MCP 配置模板与说明（严格脱敏）
+│   ├── README.md
+│   └── mcp_config.example.json
+├── agents/                     # 自定义 Agent / Subagent 角色定义与协作规则
+│   ├── README.md
+│   └── example-agent.md
+├── docs/                       # 复杂任务全生命周期归档（plan / implementation / test-report）
+│   ├── README.md
+│   ├── _templates/
+│   └── YYYY-MM-DD_<task-slug>/
 ├── antigravity-cli/            # Antigravity CLI (agy) 专属模块
 │   ├── README.md
 │   ├── DEPLOY.md
