@@ -422,7 +422,11 @@ def mini_quota_bar(
 
 
 def _query_git_raw(cwd: str, timeout: float) -> tuple[str, int]:
-    """Run git rev-parse and git status --porcelain -uno. Returns (branch, dirty_count)."""
+    """Run git rev-parse and git status --porcelain -uno.
+
+    Returns (branch, dirty_count), where dirty_count == -1 means status timed
+    out or failed (degrade gracefully by still showing the branch name).
+    """
     run_kwargs: dict[str, Any] = {
         "capture_output": True,
         "text": True,
@@ -432,7 +436,15 @@ def _query_git_raw(cwd: str, timeout: float) -> tuple[str, int]:
         run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
         branch_res = subprocess.run(
-            ["git", "-C", cwd, "rev-parse", "--abbrev-ref", "HEAD"],
+            [
+                "git",
+                "--no-optional-locks",
+                "-C",
+                cwd,
+                "rev-parse",
+                "--abbrev-ref",
+                "HEAD",
+            ],
             **run_kwargs,
         )
         if branch_res.returncode != 0:
@@ -440,19 +452,32 @@ def _query_git_raw(cwd: str, timeout: float) -> tuple[str, int]:
         branch = branch_res.stdout.strip()
         if not branch:
             return ("", 0)
+    except Exception:
+        return ("", 0)
 
-        dirty_count = 0
+    dirty_count = -1
+    try:
         status_res = subprocess.run(
-            ["git", "-C", cwd, "status", "--porcelain", "-uno"],
+            [
+                "git",
+                "--no-optional-locks",
+                "-C",
+                cwd,
+                "status",
+                "--porcelain",
+                "-uno",
+                "--ignore-submodules=dirty",
+            ],
             **run_kwargs,
         )
         if status_res.returncode == 0:
             dirty_count = sum(
                 1 for ln in status_res.stdout.splitlines() if ln.strip()
             )
-        return (branch, dirty_count)
     except Exception:
-        return ("", 0)
+        dirty_count = -1
+
+    return (branch, dirty_count)
 
 
 def get_git_info(
@@ -519,8 +544,10 @@ def get_git_info(
     is_protected = branch.lower() in PROTECTED_BRANCHES
     if dirty_count > 0:
         dirty_str = f" {FG_YELLOW}{BOLD}*{dirty_count}{RESET}"
-    else:
+    elif dirty_count == 0:
         dirty_str = f" {FG_GREEN}✓{RESET}"
+    else:
+        dirty_str = ""
 
     if is_protected:
         # Highlight main/master in amber so accidental direct edits stand out
