@@ -53,7 +53,7 @@ if ($Uninstall) {
     Write-Host "[Uninstall] Disabled custom statusLine and title." -ForegroundColor Yellow
 } else {
     $scriptPosix = $statuslineScript -replace '\\', '/'
-    $cmd = "python `"$scriptPosix`""
+    $cmd = if ($scriptPosix -match '\s') { "python `"$scriptPosix`"" } else { "python $scriptPosix" }
     $statusLineObj = [PSCustomObject]@{
         type               = "command"
         command            = $cmd
@@ -65,7 +65,7 @@ if ($Uninstall) {
 
     if (-not $NoTitle -and (Test-Path $titleScript)) {
         $titlePosix = $titleScript -replace '\\', '/'
-        $titleCmd = "python `"$titlePosix`""
+        $titleCmd = if ($titlePosix -match '\s') { "python `"$titlePosix`"" } else { "python $titlePosix" }
         $titleObj = [PSCustomObject]@{
             type    = "command"
             command = $titleCmd

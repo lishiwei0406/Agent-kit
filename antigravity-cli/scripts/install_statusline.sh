@@ -107,7 +107,7 @@ if uninstall:
     }
     print("[Uninstall] Disabled custom statusLine and title.")
 else:
-    cmd = f'{python_bin} "{script_path}"'
+    cmd = f'{python_bin} "{script_path}"' if " " in script_path else f"{python_bin} {script_path}"
     settings["statusLine"] = {
         "type": "command",
         "command": cmd,
@@ -117,7 +117,7 @@ else:
     }
     print(f"[Install] Configured statusLine -> {cmd}")
     if not no_title and Path(title_path).is_file():
-        title_cmd = f'{python_bin} "{title_path}"'
+        title_cmd = f'{python_bin} "{title_path}"' if " " in title_path else f"{python_bin} {title_path}"
         settings["title"] = {
             "type": "command",
             "command": title_cmd,
